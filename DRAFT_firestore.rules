@@ -1,0 +1,106 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 1. Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Helper Functions
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // ----------------- MANAGERS -----------------
+    match /managers/{userId} {
+      allow read: if isSignedIn() && (userId == request.auth.uid || resource.data.userId == request.auth.uid);
+      allow create: if isSignedIn() && userId == request.auth.uid && isValidManager(incoming());
+      allow update: if isSignedIn() && userId == request.auth.uid && isValidManager(incoming()) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'email']);
+    }
+
+    function isValidManager(data) {
+      return data.userId is string && data.userId.size() <= 128
+          && data.email is string && data.email.size() <= 256
+          && data.name is string && data.name.size() <= 128
+          && data.createdAt is timestamp;
+    }
+
+    // ----------------- WORKERS -----------------
+    match /workers/{workerId} {
+      allow get: if true; // Read is allowed by ID for local terminals
+      allow list: if (isSignedIn() && resource.data.managerId == request.auth.uid) || (resource.data.username != '');
+      allow create: if isSignedIn() && isValidId(workerId) && isValidWorker(incoming()) && incoming().managerId == request.auth.uid;
+      allow update: if (isSignedIn() && existing().managerId == request.auth.uid && isValidWorker(incoming()))
+                      || (incoming().diff(existing()).affectedKeys().hasOnly(['status']) && existing().managerId == request.auth.uid);
+      allow delete: if isSignedIn() && existing().managerId == request.auth.uid;
+    }
+
+    function isValidWorker(data) {
+      return data.workerId is string && data.workerId.size() <= 128
+          && data.username is string && data.username.size() <= 128 && data.username.matches('^[a-zA-Z0-9_\\-]+$')
+          && data.pin is string && data.pin.size() <= 10
+          && data.name is string && data.name.size() <= 128
+          && data.role is string && data.role.size() <= 128
+          && data.managerId is string && data.managerId.size() <= 128
+          && data.status is string && (data.status == 'active' || data.status == 'suspended')
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+    }
+
+    // ----------------- SCHEDULES -----------------
+    match /schedules/{scheduleId} {
+      allow list: if (isSignedIn() && resource.data.managerId == request.auth.uid) || (resource.data.workerId != '');
+      allow get: if true; 
+      allow create: if isSignedIn() && isValidId(scheduleId) && isValidSchedule(incoming()) && incoming().managerId == request.auth.uid;
+      allow update: if isSignedIn() && existing().managerId == request.auth.uid && isValidSchedule(incoming());
+      allow delete: if isSignedIn() && existing().managerId == request.auth.uid;
+    }
+
+    function isValidSchedule(data) {
+      return data.scheduleId is string && data.scheduleId.size() <= 128
+          && data.workerId is string && data.workerId.size() <= 128
+          && data.managerId is string && data.managerId.size() <= 128
+          && data.date is string && data.date.size() == 10
+          && data.startTime is string && data.startTime.size() == 5
+          && data.endTime is string && data.endTime.size() == 5
+          && data.notes is string && data.notes.size() <= 500
+          && data.createdAt is timestamp;
+    }
+
+    // ----------------- TIME ENTRIES -----------------
+    match /time_entries/{entryId} {
+      allow get: if true;
+      allow list: if (isSignedIn() && resource.data.managerId == request.auth.uid) || (resource.data.workerId != '');
+      allow create: if isValidId(entryId) && isValidTimeEntry(incoming());
+      allow update: if isValidTimeEntry(incoming()) && (
+        (isSignedIn() && existing().managerId == request.auth.uid) ||
+        (incoming().diff(existing()).affectedKeys().hasOnly(['clockOut', 'durationHours', 'status', 'notes']))
+      );
+      allow delete: if isSignedIn() && existing().managerId == request.auth.uid;
+    }
+
+    function isValidTimeEntry(data) {
+      return data.entryId is string && data.entryId.size() <= 128
+          && data.workerId is string && data.workerId.size() <= 128
+          && data.managerId is string && data.managerId.size() <= 128
+          && data.clockIn is timestamp
+          && (data.clockOut == null || data.clockOut is timestamp)
+          && data.notes is string && data.notes.size() <= 500
+          && data.status is string && (data.status == 'active' || data.status == 'completed')
+          && (data.durationHours == null || data.durationHours is number);
+    }
+  }
+}
